@@ -3,7 +3,7 @@
 <p align="center"><strong>A native macOS disk-space treemap that scans a 250,000-file drive in under a second.</strong><br>
 Shows you what's safe to delete, not just what's big.</p>
 
-<p align="center"><strong><a href="https://apps.apple.com/app/id0000000000">Get SmartTree on the Mac App Store</a></strong> — or build it from source and use it non-commercially, free.<br>
+<p align="center"><strong><a href="https://apps.apple.com/app/id6832158944">Get SmartTree on the Mac App Store</a></strong> — or build it from source and use it non-commercially, free.<br>
 <sub>Requires Apple Silicon and macOS 14 or later.</sub></p>
 
 <!-- /header -->
