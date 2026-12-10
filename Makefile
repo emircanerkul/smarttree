@@ -73,7 +73,7 @@ SWIFT_TEST_FLAGS := -parse-as-library -swift-version 6 -default-isolation MainAc
                     -target arm64-apple-macos$(MIN_MACOS)
 
 .DEFAULT_GOAL := help
-.PHONY: help all build engine bundle open deploy deploy-sandbox deploy-sandbox-undo package pkg test test-cli test-fda-grant test-scoped-access test-drawer test-deletion test-selection test-links test-readme test-doclinks test-router test-privacy test-planner-selection test-prompt-scope test-shellenv test-engine-writer test-l10n test-mapweights test-rust icon clean
+.PHONY: help all build engine bundle open deploy deploy-sandbox deploy-sandbox-undo package pkg test test-cli test-fda-grant test-scoped-access test-scan-gate test-drawer test-deletion test-selection test-links test-readme test-doclinks test-router test-privacy test-planner-selection test-prompt-scope test-shellenv test-engine-writer test-l10n test-mapweights test-rust icon clean
 
 help:
 	@echo 'SmartTree targets:'
@@ -88,6 +88,7 @@ help:
 	@echo '  make test-rust          cargo test --release'
 	@echo '  make test-fda-grant     the FDA card names the running bundle; the rehearsal signs stably'
 	@echo '  make test-scoped-access security-scoped bookmark state contract + the retired exception'
+	@echo '  make test-scan-gate     a blocked scan request is presented, even over a finished scan'
 	@echo '  make test-drawer        right-drawer trash outcome and plan-group tests'
 	@echo '  make test-deletion      "Delete Permanently" and the Delete/Backspace keys'
 	@echo '  make test-selection     the multi-selection invariant and its operations'
@@ -574,7 +575,7 @@ test-rust:
 # coverage for recognition (`src/cleanup.rs`), the FFI bridge and the JSON CLI's
 # report shape, and there is no CI in this repository. Leaving it out made
 # `make test` green while all 31 engine tests never ran (audit CD-1/L1).
-test: test-rust engine test-l10n test-drawer test-deletion test-selection test-mapweights test-links test-readme test-doclinks test-router test-privacy test-planner-selection test-planner-refresh test-prompt-scope test-shellenv test-engine-writer test-cli test-fda-grant test-scoped-access
+test: test-rust engine test-l10n test-drawer test-deletion test-selection test-mapweights test-links test-readme test-doclinks test-router test-privacy test-planner-selection test-planner-refresh test-prompt-scope test-shellenv test-engine-writer test-cli test-fda-grant test-scoped-access test-scan-gate
 	@mkdir -p .build
 	swiftc tests/swift/main.swift app/CleanupGuard.swift app/AppEnvironment.swift \
 	    -import-objc-header app/bz.h \
@@ -853,6 +854,33 @@ test-fda-grant:
 	    $(SWIFT_TEST_FLAGS) \
 	    -o .build/fda-grant-tests
 	.build/fda-grant-tests
+
+# A blocked scan request must be presented — even when a scan is on screen.
+#
+# Reported as "I click Macintosh HD but it does not scan or do anything", after
+# the app had already scanned Applications, while the same click from the empty
+# window showed the FDA card and worked. `requestScan` refuses a whole-disk
+# request without FDA and returns; the card asking the question was rendered
+# only when `model.tree == nil`, so with a finished tree the request was set and
+# never shown. The same shape hid the sandboxed build's "that folder gave no
+# access" card, which a pick can raise while a scan is displayed.
+#
+# Compiled against the real shipping sources (the whole app except Main.swift),
+# because the defect is the wiring between the view's cover condition and the
+# gate state — no typecheck sees it. `ScanOverlay`'s precedence is executed;
+# the window's use of it is pinned structurally, comment-stripped and scoped to
+# the declarations that own the behaviour.
+test-scan-gate: engine
+	@mkdir -p .build
+	swiftc tests/swift/scan-gate.swift $(filter-out app/Main.swift,$(wildcard app/*.swift)) \
+	    -import-objc-header app/bz.h \
+	    -parse-as-library \
+	    -swift-version 6 -default-isolation MainActor \
+	    -target arm64-apple-macos$(MIN_MACOS) \
+	    -L target/release -lsmarttree \
+	    -framework DiskArbitration -framework IOKit -framework Security \
+	    -o .build/scan-gate-tests
+	.build/scan-gate-tests
 
 # The Settings handoff: "Add a model provider" must select the Model Providers
 # pane AND raise the add form, including when the click arrives before Settings

@@ -1,5 +1,40 @@
 # Changelog
 
+## 2.0.1 — 2026-12-10
+
+**A scan request that can't start now says why, and the map under the card
+stops reacting to the mouse.**
+
+*Picking Macintosh HD did nothing once a scan was on screen.* The whole-disk
+card asks for Full Disk Access before the walk starts, and the sandboxed build's
+"that folder gave no access" card reports a pick that authorized nothing. Both
+were rendered only in the empty window, so a request made with a finished scan
+on screen — scan Applications, then ask for the disk — set its state, drew
+nothing and started nothing: the click did nothing and said nothing. The
+window's surface is now one value (`ScanOverlay`), drawn over a live tree too;
+each card gained **Cancel** so the tree is one click away again, and a scan that
+starts retires the question it answered instead of leaving it to pop up later.
+
+*The covered map kept following the pointer.* A cover is only pixels to AppKit:
+tracking areas are not occlusion-tested, so the map and the rings under the card
+kept receiving mouse moves — lighting tiles nobody can see, showing their
+tooltip *over* the card, writing a hover path into the status bar, and pushing a
+pointing-hand cursor. They also kept the keyboard, so Return, ⌘↑ and Delete
+acted on the tree behind the question. The covering surface is now passed to the
+three AppKit views: they drop the hover they had already put on screen and take
+no pointer or key input until it is gone. This also fixes the stale hover left
+behind when the map was covered by a rescan (audit UI-8).
+
+`make test` gains `test-scan-gate` (43 checks: the gate's precedence, the
+window's cover condition, both cards' dismissal, and — executed against the real
+views and a real scan — the map and the rings going inert under a cover).
+
+Verified: `make build`; full `make test` green except the three known
+pre-existing `node_modules` carve-out assertions recorded in
+`docs/appstore/rejection-2026-10-15-response.md`; the rebuilt app scans
+`/Applications` (263,548 files, 14.87 GB) and exits cleanly under the bench
+hook.
+
 ## 2.0.0 — 2026-11-07
 
 **The app is renamed SmartTree, and it ships as a new App Store record.**

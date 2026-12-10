@@ -809,6 +809,8 @@ final class TreemapNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        // Every branch below acts on the tree the cover is hiding.
+        guard !covered else { return }
         let esc = event.keyCode == 53
         let cmdUp = event.modifierFlags.contains(.command) && event.keyCode == 126
         // Delete removes the selected node — Backspace or Forward Delete,
@@ -1015,6 +1017,34 @@ final class TreemapNSView: NSView {
 
     private var tracking: NSTrackingArea?
 
+    /// True while a scanning surface covers this view (see
+    /// `ScanOverlay.isCovering`).
+    ///
+    /// A cover is another view's pixels, and AppKit does not occlusion-test
+    /// tracking areas: the covered map kept receiving `mouseMoved`, so it kept
+    /// writing `model.hovered`, showing its tooltip *over* the card and putting a
+    /// hover path in the status bar. SwiftUI passes the covering surface down;
+    /// every path that reads the pointer or the keyboard checks this.
+    private(set) var covered = false
+
+    /// Makes this view inert while a scanning surface covers it, and drops the
+    /// hover it had already put on screen.
+    ///
+    /// Cleared here rather than on the next mouse move: a pointer that never
+    /// moves again would leave the tooltip and the status bar naming a tile
+    /// nobody can see.
+    func setCovered(_ covered: Bool) {
+        guard covered != self.covered else { return }
+        self.covered = covered
+        guard covered else { return }
+        hoveredNode = nil
+        hoveredLabel = nil
+        toolTip = nil
+        model?.hovered = nil
+        NSCursor.arrow.set()
+        _ = syncOverlay()
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
@@ -1063,6 +1093,7 @@ final class TreemapNSView: NSView {
 
     @discardableResult
     func hover(at p: CGPoint) -> [CGRect] {
+        guard !covered else { return [] }
         let lab = Scan.hit(labelHits, p)
         hoveredLabel = lab
         // One resolver, shared with `pick`: a point's node must not depend on
@@ -1172,6 +1203,10 @@ final class TreemapNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        // A click that reaches a covered map is a bug upstream (the cover takes
+        // hits); refusing it here means the worst case is a lost click, never a
+        // selection or a zoom behind the user's question.
+        guard !covered else { return }
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
         guard let model, let tree = model.tree else { return }
@@ -1250,6 +1285,7 @@ final class TreemapNSView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        guard !covered else { return }
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
         guard let model, let tree = model.tree, let node = pick(at: p) else { return }
@@ -1757,15 +1793,21 @@ final class NodeMenu: NSObject {
 
 struct TreemapView: NSViewRepresentable {
     let model: ScanModel
+    /// True while a scanning surface covers the window. Passed in rather than
+    /// inferred: the map is kept alive under the cover, and AppKit keeps sending
+    /// it pointer events, so it has to be told (`TreemapNSView.setCovered`).
+    var covered: Bool = false
 
     func makeNSView(context: Context) -> TreemapNSView {
         let v = TreemapNSView()
         v.model = model
+        v.setCovered(covered)
         return v
     }
 
     func updateNSView(_ view: TreemapNSView, context: Context) {
         view.model = model
+        view.setCovered(covered)
         view.relayoutIfNeeded()
         view.syncOverlay() // e.g. a selection made in the list
         let lit = model.agentRun?.highlights(in: model.tree) ?? []

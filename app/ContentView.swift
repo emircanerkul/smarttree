@@ -2,6 +2,57 @@ import SwiftUI
 import UniformTypeIdentifiers
 import AppKit
 
+/// What the window covers itself with while a scan request needs an answer.
+///
+/// The scan gate is not part of the empty state. `requestScan` can refuse a
+/// request at any time — the whole-disk card asks for Full Disk Access before
+/// the walk starts, and the folder card reports a pick that gave no access —
+/// and both refusals used to be rendered only inside `if model.tree == nil`.
+/// The common way to reach them is with a finished tree on screen: scan
+/// Applications, then ask for the disk. The gate then set its state and
+/// returned, the old tree kept drawing, and the click did nothing and said
+/// nothing.
+///
+/// So the decision lives here, once, as a value: which surface the window
+/// covers itself with, if any. `ContentView` asks it both to decide whether to
+/// cover a tree at all (`isCovering`) and to pick the view, so the surface and
+/// the reason for it cannot disagree — the drift that made the request vanish.
+nonisolated enum ScanOverlay: Equatable {
+    /// The walk is running; the counters are the progress.
+    case progress
+    /// The whole-disk request is held until the user answers the FDA question.
+    case fullDiskAccess
+    /// The last folder pick (or held grant) gave no access to the target.
+    case folderAccess
+    /// Nothing is running or waiting: the empty window offers the scan targets.
+    case idle
+
+    /// Precedence is the order the window must answer: a running scan wins,
+    /// then the FDA question (it holds the target the user just asked for),
+    /// then the report that the last pick gave no access.
+    init(scanning: Bool, needsFDA: Bool, needsFolderAccess: Bool) {
+        if scanning {
+            self = .progress
+        } else if needsFDA {
+            self = .fullDiskAccess
+        } else if needsFolderAccess {
+            self = .folderAccess
+        } else {
+            self = .idle
+        }
+    }
+
+    /// Whether this surface is drawing over the window's content.
+    ///
+    /// Every surface except `idle` is, and that has two consequences the code
+    /// must not separate: the cover is drawn even when a finished tree is on
+    /// screen (a gate can fire at any time), and the AppKit views under it are
+    /// told to stop taking input (`covered`). A cover is only pixels to AppKit —
+    /// tracking areas are not occlusion-tested — so "covered" has to be passed
+    /// down, not inferred by the views from being hidden.
+    var isCovering: Bool { self != .idle }
+}
+
 struct ContentView: View {
     @State private var model = ScanModel()
     @State private var showTable = true
@@ -36,35 +87,45 @@ struct ContentView: View {
                             OutlinePanel(model: model,
                                          viewRoot: model.viewRoot,
                                          selection: model.selection,
-                                         revision: model.treeRevision)
+                                         revision: model.treeRevision,
+                                         covered: scanOverlay.isCovering)
                                 .frame(width: listWidth)
                             ListDivider(width: $listWidth)
                         }
                         Group {
                             switch model.mapStyle {
-                            case .treemap: TreemapView(model: model)
-                            case .rings: SunburstView(model: model)
+                            // `covered` is passed, not inferred by the views:
+                            // AppKit keeps sending pointer events to a tracking
+                            // area under another view's pixels.
+                            case .treemap: TreemapView(model: model, covered: scanOverlay.isCovering)
+                            case .rings: SunburstView(model: model, covered: scanOverlay.isCovering)
                             }
                         }
                         .frame(minWidth: 400, maxWidth: .infinity)
                     }
                     // Hidden by an opaque cover below, not by opacity or hit
                     // testing: SwiftUI re-inserts AppKit views when those change.
+                    // A cover leaves the views in place, so they are told to go
+                    // inert instead — see `covered` on each one.
                 }
-                if model.tree == nil {
+                // A blocked request is presented over a finished tree too: the
+                // gate can fire at any time, and the window is the only surface
+                // that can say why nothing started (see `ScanOverlay`).
+                if model.tree == nil || scanOverlay.isCovering {
                     Group {
-                        if model.scanning {
+                        switch scanOverlay {
+                        case .progress:
                             ScanProgress(model: model)
-                        } else if needsFDA {
+                        case .fullDiskAccess:
                             fdaOverlay
-                        } else if model.needsFolderBeforeScan || needsFolderChosen {
+                        case .folderAccess:
                             // Either the last pick gave no usable access, or a
                             // sandboxed scan refused to start because it could
                             // not hold the grant covering its root. Both end the
                             // same way: the user picks a folder, which is the
                             // only thing that can create the grant.
                             folderChoiceOverlay
-                        } else {
+                        case .idle:
                             idleOverlay
                         }
                     }
@@ -137,6 +198,16 @@ struct ContentView: View {
     /// resumes the target the user actually picked instead of silently
     /// switching to the whole disk.
     @State private var pendingScanPath: String? = nil
+
+    /// What the window must cover itself with right now. The single reader of
+    /// the three gate flags (`needsFDA`, `needsFolderChosen`, and the model's
+    /// `needsFolderBeforeScan`), so the surface and the reason it is up cannot
+    /// drift apart — see `ScanOverlay`.
+    private var scanOverlay: ScanOverlay {
+        ScanOverlay(scanning: model.scanning,
+                    needsFDA: needsFDA,
+                    needsFolderAccess: needsFolderChosen || model.needsFolderBeforeScan)
+    }
 
     /// The one way a scan starts from the UI.
     ///
@@ -212,11 +283,40 @@ struct ContentView: View {
         // granting or restarting clears it: the card would loop forever.
         guard !AppEnvironment.isSandboxed,
               target == ScanTargets.macintoshHD.path, !FDA.isActive() else {
-            model.startScan(path: path)
+            beginScan(path)
             return
         }
         pendingScanPath = path
         needsFDA = true
+    }
+
+    /// Starts the scan the UI just authorized, and retires the gate that
+    /// authorized it.
+    ///
+    /// One owner for "a scan begins": the pending question must not outlive the
+    /// answer. `needsFDA` and `pendingScanPath` left set after "Scan without it"
+    /// used to be inert only because the window hid them behind the tree; once
+    /// the gate can cover a tree, a stale card would reappear over the scan
+    /// that superseded the request. A refused pick is retired the same way — the
+    /// request it reported on is answered by this scan.
+    private func beginScan(_ path: String?) {
+        dismissScanGate()
+        model.startScan(path: path)
+    }
+
+    /// Drops a pending gate request — the FDA question or the "that folder gave
+    /// no access" report — and gives the window back to whatever it was showing.
+    ///
+    /// Required, not a convenience: a gate can now appear over a finished scan.
+    /// Without a way out, asking for the disk and then deciding not to would
+    /// leave the card covering a tree the user cannot return to. The folder flag
+    /// lives on the model because `startScan` raises it, so it is cleared here
+    /// too — otherwise the card's own Cancel would not dismiss it.
+    private func dismissScanGate() {
+        needsFDA = false
+        pendingScanPath = nil
+        needsFolderChosen = false
+        model.needsFolderBeforeScan = false
     }
 
     /// The sandboxed build's "that choice gave no access" card.
@@ -234,12 +334,19 @@ struct ContentView: View {
                 .multilineTextAlignment(.leading)
                 .foregroundStyle(.secondary)
                 .font(.callout)
-            Button("Choose Folder…") {
-                needsFolderChosen = false
-                model.needsFolderBeforeScan = false
-                chooseFolder()
+            HStack(spacing: 14) {
+                Button("Choose Folder…") {
+                    // The report is answered by the next pick; if the panel is
+                    // dismissed instead, the window returns to what it showed
+                    // before rather than to a card that is no longer true.
+                    dismissScanGate()
+                    chooseFolder()
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Cancel") { dismissScanGate() }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(.borderedProminent)
             // A scan that found no grant leaves the window empty with nothing
             // running, which reads as a hang unless it says so. The picker above
             // is the fix, so the text points at it rather than at a permission
@@ -272,11 +379,14 @@ struct ContentView: View {
                 Button("I granted it — Relaunch") { FDA.relaunch() }
                     .buttonStyle(.borderedProminent)
             }
-            Button("Scan without it") {
-                needsFDA = false
+            HStack(spacing: 18) {
                 // The target the FDA card interrupted, or the default whole
                 // disk when the launch path raised it.
-                model.startScan(path: pendingScanPath)
+                Button("Scan without it") { beginScan(pendingScanPath) }
+                // A whole-disk click made while a finished scan is on screen
+                // puts this card OVER that scan; without a way out the tree
+                // would be unreachable behind a question the user can decline.
+                Button("Cancel") { dismissScanGate() }
             }
             .buttonStyle(.plain)
             .font(.caption)
@@ -846,6 +956,15 @@ extension NSOutlineView {
 final class NodeOutlineView: NSOutlineView {
     weak var menuCoordinator: OutlinePanel.Coordinator?
 
+    /// True while a scanning surface covers the window (`ScanOverlay`).
+    ///
+    /// The cover is another view's pixels: AppKit still sends this list its
+    /// keys, so a covered list would act on rows nobody can see — Delete and
+    /// Backspace would raise a removal question naming an invisible selection,
+    /// and Return would re-root the tree behind the card. Set by
+    /// `OutlinePanel.updateNSView` from the one covering surface.
+    var isCovered = false
+
     /// Highlight exactly the rows the model has selected.
     ///
     /// The outline is told what to highlight rather than deciding it, so a
@@ -889,6 +1008,10 @@ final class NodeOutlineView: NSOutlineView {
     /// undeclared: AppKit keeps the selection, and `.unknown` asserts only what
     /// the rows already say.
     override func mouseDown(with event: NSEvent) {
+        // A click that reaches a covered list is a bug upstream (the cover takes
+        // hits); refusing it here means the worst case is a lost click, never a
+        // selection change under the user's question.
+        guard !isCovered else { return }
         declareGesture(for: event)
         super.mouseDown(with: event)
     }
@@ -971,6 +1094,10 @@ final class NodeOutlineView: NSOutlineView {
     /// selection, matching the map and the rings. Everything else stays
     /// AppKit's.
     override func keyDown(with event: NSEvent) {
+        // Keys still arrive while a cover is up. Everything below acts on rows
+        // the user cannot see, so the list takes no action at all until the
+        // cover is gone (`isCovered`).
+        guard !isCovered else { return }
         if let kind = RemovalKeys.intent(for: event),
            let model = menuCoordinator?.model, let tree = model.tree {
             let rows = highlightedNodes
@@ -1187,6 +1314,11 @@ struct OutlinePanel: NSViewRepresentable {
     let viewRoot: Int
     let selection: Int?
     let revision: Int
+    /// True while a scanning surface covers the window (see `ScanOverlay`).
+    /// Passed for the same reason as the three above: the enclosing `body`
+    /// reads it, so a cover that appears or goes away reaches `updateNSView`
+    /// and the list can be made inert for exactly as long as it is hidden.
+    let covered: Bool
 
     /// An NSObject so the outline hashes and compares items by pointer: as a
     /// plain Swift class every lookup went through the Swift runtime's
@@ -1336,7 +1468,9 @@ struct OutlinePanel: NSViewRepresentable {
         /// because a row only exists once its ancestors are open. A miss is
         /// therefore bounded by the rows currently open, not by the tree.
         private var itemIndex: [Int: Item] = [:]
-        weak var outline: NSOutlineView?
+        /// The subclass, not `NSOutlineView`: the cover flag and the gesture
+        /// handling live there, and `makeNSView` only ever builds that class.
+        weak var outline: NodeOutlineView?
         private var iconCache: [String: NSImage] = [:]
 
         func rebuildIfNeeded() {
@@ -2115,6 +2249,11 @@ struct OutlinePanel: NSViewRepresentable {
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         context.coordinator.model = model
+        // The list is left in place under a cover (tearing AppKit views down
+        // re-does their first-time setup), so it has to be told the cover is
+        // there: a covered list still takes keys, and Delete must never act on
+        // rows the user cannot see.
+        context.coordinator.outline?.isCovered = covered
         context.coordinator.rebuildIfNeeded()
         // Open ancestors for picks that just arrived (from the map, the rings or
         // Cmd+A) BEFORE highlighting, so a newly selected nested item gets a row.

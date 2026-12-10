@@ -784,6 +784,8 @@ final class SunburstNSView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        // Every branch below acts on the tree the cover is hiding.
+        guard !covered else { return }
         let esc = event.keyCode == 53
         let cmdUp = event.modifierFlags.contains(.command) && event.keyCode == 126
         // Delete removes the SELECTED node — Backspace or Forward Delete,
@@ -844,6 +846,27 @@ final class SunburstNSView: NSView {
 
     private var tracking: NSTrackingArea?
 
+    /// True while a scanning surface covers this view (see
+    /// `ScanOverlay.isCovering`).
+    ///
+    /// Same reason as `TreemapNSView.covered`: a cover is another view's
+    /// pixels, so AppKit keeps delivering pointer events to this tracking area
+    /// and the rings went on setting `model.hovered`, showing their tooltip over
+    /// the card and changing the cursor. Passed down from the covering surface.
+    private(set) var covered = false
+
+    /// Makes this view inert while a scanning surface covers it, and drops the
+    /// hover (and its tooltip and pointing-hand cursor) it had put on screen.
+    func setCovered(_ covered: Bool) {
+        guard covered != self.covered else { return }
+        self.covered = covered
+        guard covered else { return }
+        clearHover()
+        toolTip = nil
+        NSCursor.arrow.set()
+        needsDisplay = true
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
@@ -892,6 +915,7 @@ final class SunburstNSView: NSView {
     }
 
     private func updateHover(at point: CGPoint) {
+        guard !covered else { return }
         let found = hit(point)
         var seg: Int?
         var onCenter = false
@@ -962,6 +986,9 @@ final class SunburstNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        // A click that reaches a covered rings view is a bug upstream (the cover
+        // takes hits); refusing it here means the worst case is a lost click.
+        guard !covered else { return }
         window?.makeFirstResponder(self)
         // The second click of a double-click would land on the zoomed chart
         // and zoom again.
@@ -1010,6 +1037,7 @@ final class SunburstNSView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        guard !covered else { return }
         guard let model, let tree = model.tree,
               case let .segment(i) = hit(convert(event.locationInWindow, from: nil)),
               segments[i].node >= 0
@@ -1034,15 +1062,20 @@ private extension NSFont {
 
 struct SunburstView: NSViewRepresentable {
     let model: ScanModel
+    /// True while a scanning surface covers the window (see `ScanOverlay`).
+    /// Passed for the same reason as `TreemapView.covered`.
+    var covered: Bool = false
 
     func makeNSView(context: Context) -> SunburstNSView {
         let v = SunburstNSView()
         v.model = model
+        v.setCovered(covered)
         return v
     }
 
     func updateNSView(_ view: SunburstNSView, context: Context) {
         view.model = model
+        view.setCovered(covered)
         view.relayoutIfNeeded()
         let lit = model.agentRun?.highlights(in: model.tree) ?? []
         if lit != view.highlights {

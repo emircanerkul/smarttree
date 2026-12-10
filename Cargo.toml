@@ -1,6 +1,6 @@
 [package]
 name = "smarttree"
-version = "2.0.0"
+version = "2.0.1"
 edition = "2021"
 # The SOURCE licence, unchanged: inherited BlitzTree history is MIT, everything
 # on top of it is CC BY-NC-SA 4.0. Buying the app on the Mac App Store grants

@@ -1501,6 +1501,13 @@ final class ScanModel {
         hovered = nil
         files = 0; dirs = 0; bytes = 0; elapsed = 0
         lastPollAt = nil; maxPollGap = 0
+        // A started scan answers the request that was waiting on a folder. The
+        // flag is raised below only when the grant cannot be held, so a scan
+        // that does get its grant must not leave it set: the window presents
+        // the card whenever it is true (`ScanOverlay.folderAccess`), which
+        // would cover the finished tree with a report about a request the scan
+        // already answered.
+        needsFolderBeforeScan = false
         scanning = true
         startedAt = Date()
         // Keep the process out of App Nap / timer coalescing while scanning.
